@@ -115,7 +115,7 @@ button:focus-visible,textarea:focus-visible{outline:3px solid var(--or);outline-
   <div class="chips" id="starters"></div></div>
  <div id="log"></div>
 </div>
-<div class="dock"><div class="fl" id="fl" hidden></div><div class="shell"><button class="ib" id="attb" type="button" aria-label="Attach PDF or picture"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11l-9 9a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/></svg></button><input type="file" id="fin" accept="image/*,application/pdf" multiple hidden><textarea id="q" rows="1" placeholder="Ask anything about UL" aria-label="Your question"></textarea>
+<div class="dock"><div class="fl" id="fl" hidden></div><div class="shell"><button class="ib" id="attb" type="button" aria-label="Attach file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11l-9 9a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/></svg></button><input type="file" id="fin" accept=".pdf,.docx,.doc,.txt,.md,.csv,.tsv,.xlsx,.xls,.ods,.pptx,.zip,.json,.xml,.html,image/*" multiple hidden><textarea id="q" rows="1" placeholder="Ask anything about UL" aria-label="Your question"></textarea>
 <button id="send" aria-label="Send" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div>
 <p class="note">UL Assistant can make mistakes. Verify important details at ul.edu.pk.</p></div>
 </div></div>
@@ -220,7 +220,7 @@ async function ask(t,files){
  stopTyping();const my=++rid;busy=true;sendB.disabled=true;files=files||[];
  const doc=msgs.map(x=>x.doc||'').filter(Boolean).join('\n\n').slice(-12000);
  msgs.push({role:'u',text:t,files:files.length?files:undefined},{role:'b',loading:true});render();save();
- let m;try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:t,doc,files:files.filter(f=>f.data).map(f=>({name:f.name,type:f.type,data:f.data}))})});
+ let m;try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:t,doc,files:files.filter(f=>f.data||f.text).map(f=>({name:f.name,type:f.type,data:f.data,text:f.text}))})});
   const j=await r.json();m={role:'b',text:j.answer||j.error||'Something went wrong. Please try again.',suggestions:j.suggestions,source:j.source,doc:j.doc,ok:!!j.answer}}
  catch(e){m={role:'b',text:'Could not reach the server. Check your connection and try again.'}}
  if(my!==rid)return;busy=false;sync();
@@ -235,12 +235,38 @@ function drawPend(msg){const b=$('fl');b.innerHTML='';b.hidden=!pend.length&&!ms
  if(msg)b.append(el('<span class="fc bad">'+esc(msg)+'</span>'));sync()}
 function img2b64(f){return new Promise((ok,no)=>{const u=URL.createObjectURL(f),i=new Image();i.onload=()=>{const k=Math.min(1,1600/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=Math.round(i.width*k);c.height=Math.round(i.height*k);c.getContext('2d').drawImage(i,0,0,c.width,c.height);URL.revokeObjectURL(u);ok(c.toDataURL('image/jpeg',.82).split(',')[1])};i.onerror=no;i.src=u})}
 function pdf2b64(f){return new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=no;r.readAsDataURL(f)})}
+/* readers for Word / Excel / PowerPoint / ZIP / text run in the browser (loaded only when needed) */
+const TXT=/\.(txt|md|csv|tsv|json|xml|html?|css|js|ts|py|java|c|cpp|h|cs|php|sql|yml|yaml|log|ini|rtf)$/i,CD='https://cdnjs.cloudflare.com/ajax/libs/',libs={};
+const lib=(k,u)=>libs[k]||(libs[k]=new Promise((ok,no)=>{const s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=()=>{delete libs[k];no(new Error('lib'))};document.head.append(s)}));
+const L={zip:()=>lib('zip',CD+'jszip/3.10.1/jszip.min.js'),doc:()=>lib('doc',CD+'mammoth/1.6.0/mammoth.browser.min.js'),xls:()=>lib('xls',CD+'xlsx/0.18.5/xlsx.full.min.js'),
+ pdf:()=>lib('pdf',CD+'pdf.js/3.11.174/pdf.min.js').then(()=>{pdfjsLib.GlobalWorkerOptions.workerSrc=CD+'pdf.js/3.11.174/pdf.worker.min.js'})};
+const cap=(s,n)=>s.length>n?s.slice(0,n)+'\n[...truncated]':s,dec=s=>s.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&amp;/g,'&');
+async function readAny(name,blob){const e=((name.match(/\.([a-z0-9]+)$/i)||[])[1]||'').toLowerCase();
+ if(TXT.test(name)||(blob.type||'').startsWith('text/'))return await blob.text();
+ if(e==='docx'){await L.doc();return(await mammoth.extractRawText({arrayBuffer:await blob.arrayBuffer()})).value}
+ if(/^(xlsx|xls|xlsm|ods)$/.test(e)){await L.xls();const w=XLSX.read(await blob.arrayBuffer());return w.SheetNames.map(n=>'## Sheet: '+n+'\n'+XLSX.utils.sheet_to_csv(w.Sheets[n])).join('\n\n')}
+ if(e==='pptx'){await L.zip();const z=await JSZip.loadAsync(await blob.arrayBuffer());const sl=Object.keys(z.files).filter(n=>/^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a,b)=>a.match(/\d+/)[0]-b.match(/\d+/)[0]),out=[];
+  for(const n of sl){const x=await z.files[n].async('string');out.push('## Slide '+n.match(/\d+/)[0]+'\n'+[...x.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map(m=>dec(m[1])).join(' '))}return out.join('\n\n')}
+ if(e==='zip'){await L.zip();const z=await JSZip.loadAsync(await blob.arrayBuffer());const ns=Object.keys(z.files).filter(n=>!z.files[n].dir&&!/^__MACOSX|\.DS_Store/.test(n)),out=['ZIP contents ('+ns.length+' files): '+ns.slice(0,80).join(', ')];let tot=0;
+  for(const n of ns.slice(0,40)){if(!(TXT.test(n)||/\.(docx|xlsx|pptx)$/i.test(n)))continue;try{const b=await z.files[n].async('blob');if(b.size>8e6)continue;const x=await readAny(n,b);tot+=x.length;out.push('\n=== '+n+' ===\n'+cap(x,15000));if(tot>80000)break}catch(x){}}return out.join('\n')}
+ if(e==='doc'||e==='ppt')throw new Error('Old .'+e+' files are not supported. Save it as .'+e+'x or PDF.');
+ throw new Error('This file type is not supported: '+name)}
+async function addFiles(files){let err='';for(const f of [...files]){if(pend.length>=5){err='Up to 5 files at a time.';break}
+ const n=f.name||'pasted-file';
+ try{if((f.type||'').startsWith('image/'))pend.push({name:n,type:'image/jpeg',data:await img2b64(f)});
+  else if(f.type==='application/pdf'||/\.pdf$/i.test(n)){
+   if(f.size<=2.8e6)pend.push({name:n,type:'application/pdf',data:await pdf2b64(f)});
+   else{await L.pdf();const d=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;let x='';for(let i=1;i<=Math.min(d.numPages,80);i++){const c=await(await d.getPage(i)).getTextContent();x+='\n--- Page '+i+' ---\n'+c.items.map(s=>s.str).join(' ')}
+    if(x.replace(/---\s*Page \d+\s*---|\s/g,'').length<50){err='This PDF is a scan and too large. Use a PDF under 2.8 MB.';continue}pend.push({name:n,type:'text/plain',text:cap(x,60000)})}}
+  else if(f.size>30e6)err=n+' is too large (30 MB max).';
+  else{const x=await readAny(n,f);if(!x.trim()){err='No readable text in '+n;continue}pend.push({name:n,type:'text/plain',text:cap(x,60000)})}
+  if(pend.reduce((a,x)=>a+(x.data?x.data.length:0),0)>3.8e6){pend.pop();err='Too many large files. Remove one first.'}}
+ catch(x){err=x.message==='lib'?'Could not load the file reader. Check your internet.':(x.message||'Could not read '+n)}}
+ drawPend(err)}
 $('attb').onclick=()=>$('fin').click();
-$('fin').onchange=async e=>{let err='';for(const f of [...e.target.files]){if(pend.length>=3){err='Up to 3 files at a time.';break}
- try{if(f.type.startsWith('image/'))pend.push({name:f.name,type:'image/jpeg',data:await img2b64(f)});
-  else if(f.type==='application/pdf'){if(f.size>2.8e6){err='PDF must be under 2.8 MB.';continue}pend.push({name:f.name,type:'application/pdf',data:await pdf2b64(f)})}
-  else err='Only images and PDF files.'}catch(x){err='Could not read '+f.name}}
- e.target.value='';drawPend(err)};
+$('fin').onchange=async e=>{await addFiles(e.target.files);e.target.value=''};
+document.addEventListener('paste',e=>{const fs=e.clipboardData&&e.clipboardData.files;if(fs&&fs.length){e.preventDefault();addFiles(fs)}});
+['dragover','drop'].forEach(ev=>document.addEventListener(ev,e=>{if(e.dataTransfer&&[...(e.dataTransfer.types||[])].includes('Files')){e.preventDefault();if(ev==='drop')addFiles(e.dataTransfer.files)}}));
 q.oninput=()=>{q.style.height='auto';q.style.height=Math.min(q.scrollHeight,140)+'px';sync()};
 q.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(hover:hover)').matches){e.preventDefault();submit()}};
 $('cpall').onclick=e=>copyTxt(msgs.filter(m=>!m.loading).map(m=>(m.role==='u'?'You: ':'UL Assistant: ')+m.text.replace(/\*\*/g,'')).join('\n\n'),e.currentTarget);$('qs').oninput=renderSide;
@@ -270,13 +296,15 @@ const fi=(id,ph,ty,ac)=>'<input class="fi" id="'+id+'" type="'+ty+'" placeholder
 function openAuth(){AU={};note('');step('email');am.hidden=false}
 function step(s){AU.s=s;const em='<div class="em">'+esc(AU.email||'')+'</div>';
  amb.innerHTML=s==='email'?fi('ae','Email address','email','email')+'<button class="pill go wide" id="ab">Next</button><div class="or">or</div><button class="pill wide" id="ag"><b style="font-size:17px;color:#4285f4">G</b> Continue with Google</button>'
- :s==='login'?em+fi('ap','Password','password','current-password')+'<button class="pill go wide" id="ab">Log in</button><button class="lk" id="ak">Use a different email</button>'
+ :s==='login'?em+fi('ap','Password','password','current-password')+'<button class="pill go wide" id="ab">Log in</button><button class="lk" id="fp">Forgot password?</button><button class="lk" id="ak">Use a different email</button>'
  :s==='signup'?em+fi('af','First name','text','given-name')+fi('al','Last name','text','family-name')+fi('ap','Password (8+ characters)','password','new-password')+'<button class="pill go wide" id="ab">Next</button><button class="lk" id="ak">Use a different email</button>'
+ :s==='reset'?em+fi('ac','Verification code','text','one-time-code')+fi('ap','New password (8+ characters)','password','new-password')+'<button class="pill go wide" id="ab">Reset password</button><button class="lk" id="ar">Resend code</button>'
  :em+fi('ac','Verification code','text','one-time-code')+'<button class="pill go wide" id="ab">Verify</button><button class="lk" id="ar">Resend code</button>';
  $('ab').onclick=go;amb.querySelectorAll('input').forEach(i=>i.onkeydown=e=>{if(e.key==='Enter')go()});
  const ak=$('ak');if(ak)ak.onclick=()=>{AU={};note('');step('email')};
  const ag=$('ag');if(ag)ag.onclick=()=>sb.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+location.pathname}});
- const ar=$('ar');if(ar)ar.onclick=async()=>{const{error}=await sb.auth.resend({type:'signup',email:AU.email});note(error?error.message:'A new code was sent.',!!error)};
+ const fp=$('fp');if(fp)fp.onclick=async()=>{const{error}=await sb.auth.resetPasswordForEmail(AU.email);if(error){note(error.message,1);return}note('We sent a code to '+AU.email);step('reset')};
+ const ar=$('ar');if(ar)ar.onclick=async()=>{const{error}=AU.s==='reset'?await sb.auth.resetPasswordForEmail(AU.email):await sb.auth.resend({type:'signup',email:AU.email});note(error?error.message:'A new code was sent.',!!error)};
  const f=amb.querySelector('input');if(f)f.focus()}
 async function go(){const s=AU.s,v=id=>($(id)||{}).value||'';if(!sb)return;const bt=$('ab');bt.disabled=true;
  try{
@@ -287,6 +315,9 @@ async function go(){const s=AU.s,v=id=>($(id)||{}).value||'';if(!sb)return;const
   else if(s==='signup'){const f=v('af').trim(),l=v('al').trim(),p=v('ap');if(!f||!l){note('Enter your first and last name.',1);return}if(p.length<8){note('Password must be at least 8 characters.',1);return}
    const{data,error}=await sb.auth.signUp({email:AU.email,password:p,options:{data:{first_name:f,last_name:l,full_name:f+' '+l}}});if(error){note(error.message,1);return}
    if(!data.session){note('We sent a verification code to '+AU.email);step('code')}}
+  else if(s==='reset'){const p=v('ap');if(p.length<8){note('Password must be at least 8 characters.',1);return}
+   const{error}=await sb.auth.verifyOtp({email:AU.email,token:v('ac').trim(),type:'recovery'});if(error){note('Invalid or expired code.',1);return}
+   const r=await sb.auth.updateUser({password:p});if(r.error){am.hidden=false;note(r.error.message,1)}}
   else{const{error}=await sb.auth.verifyOtp({email:AU.email,token:v('ac').trim(),type:'signup'});if(error)note('Invalid or expired code.',1)}
  }finally{const b2=$('ab');if(b2)b2.disabled=false}}
 $('amx').onclick=()=>{am.hidden=true};am.onclick=e=>{if(e.target.id==='am')am.hidden=true};

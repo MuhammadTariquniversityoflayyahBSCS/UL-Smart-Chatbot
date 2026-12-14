@@ -23,9 +23,9 @@ SYSTEM = (
     "student's language, like a polite person would. Respond to what they actually said: a salam gets a salam reply, 'hi' gets hello, thanks gets you're welcome; "
     "In this mode use no headings, no closing line, and NEVER state any name, number, date or fact about UL or its people. "
     "If asked what you can do: you answer questions about UL (admissions, fees, programs, departments, facilities, contacts, notices) "
-    "in English, Urdu or Roman Urdu; you cannot create files, PDFs or edit documents, but you CAN read PDFs and pictures the student uploads and answer questions about them. "
+    "in English, Urdu or Roman Urdu; you cannot create files, PDFs or edit documents, but you CAN read files the student uploads (PDF, Word, Excel, PowerPoint, text, ZIP contents, pictures) and answer questions about them. "
     "A simple general question may be answered briefly, then gently steer back to UL.\n"
-    "(C) A question about an uploaded file or picture (attached file, or UPLOADED FILE NOTES): answer from the file first, clearly and completely, and use the CONTEXT only if it also helps. Never say you cannot read the file.\n"
+    "(C) A question about an uploaded file or picture (a picture or PDF attached, ATTACHED FILE text, or UPLOADED FILE NOTES): answer from the file first, clearly and completely, and use the CONTEXT only if it also helps. Never say you cannot read the file.\n"
     "IMPORTANT: never begin a reply with any greeting (Assalam, Wa Alaikum Assalam, Hello) unless the student's message itself contains a greeting. "
     "Start directly with the answer.\n"
     "STYLE RULES (for type A):\n"
@@ -147,12 +147,16 @@ OK_TYPES = ("image/jpeg", "image/png", "image/webp", "application/pdf")
 
 def digest(files):
     # plain-text notes of the uploaded file(s), reused for follow-up questions
-    try:
-        t = call_gemini("Extract all readable text and key facts from the attached file(s). Plain text, no commentary, at most 3500 characters.",
-                        "Extract now.", (LITE, MODEL), files, 1800)
-        return "[" + ", ".join(f.get("name", "file") for f in files) + "] " + t.strip()
-    except Exception:
-        return ""
+    notes = [f"[{f.get('name', 'file')}] {f['text'][:5000]}" for f in files if f.get("text")]
+    binary = [f for f in files if f.get("data")]
+    if binary:
+        try:
+            t = call_gemini("Extract all readable text and key facts from the attached file(s). Plain text, no commentary, at most 3500 characters.",
+                            "Extract now.", (LITE, MODEL), binary, 1800)
+            notes.append("[" + ", ".join(f.get("name", "file") for f in binary) + "] " + t.strip())
+        except Exception:
+            pass
+    return "\n".join(notes)
 
 @app.post("/api/chat")
 def chat():
@@ -160,15 +164,17 @@ def chat():
     q = (body.get("message") or "").strip()
     if not q:
         return jsonify(error="Sawal khali hai."), 400
-    files = [f for f in (body.get("files") or [])[:3] if f.get("type") in OK_TYPES and f.get("data")]
+    files = [f for f in (body.get("files") or [])[:5] if (f.get("data") and f.get("type") in OK_TYPES) or f.get("text")]
     doc = str(body.get("doc") or "")[-12000:]
     if files or doc:  # question about an uploaded file (or a follow-up about it)
         hits = kb_search(norm(q))
-        user = f"UPLOADED FILE NOTES (earlier in this chat):\n{doc or '(none)'}\n\nCONTEXT:\n{chr(10).join(c for _, c in hits)[:6000] or '(none)'}\n\nQUESTION: {q}"
+        attached = "\n\n".join(f"ATTACHED FILE {f.get('name', 'file')}:\n{f['text'][:60000]}" for f in files if f.get("text"))
+        binary = [f for f in files if f.get("data")]
+        user = f"{attached}\n\nUPLOADED FILE NOTES (earlier in this chat):\n{doc or '(none)'}\n\nCONTEXT:\n{chr(10).join(c for _, c in hits)[:6000] or '(none)'}\n\nQUESTION: {q}"
         try:
             with ThreadPoolExecutor(2) as ex:
-                fa = ex.submit(call_gemini, SYSTEM, user, None, files)
-                fd = ex.submit(digest, files) if files else None
+                fa = ex.submit(call_gemini, SYSTEM, user, None, binary)
+                fd = ex.submit(digest, files) if files else None  # text files: no AI call needed
                 answer = fa.result()
                 notes = fd.result() if fd else ""
         except Exception as e:
@@ -194,7 +200,7 @@ def chat():
     try:
         answer = call_gemini(SYSTEM, f"CONTEXT:\n{context or ('(no UL data needed for this message)' if source == 'general' else 'No context found.')}\n\nQUESTION: {q}")
     except Exception as e:
-        return jsonify(error=f"AI se jawab nahi aaya: {e}"), 502
+        return jsonify(error=f"Sever Error: {e}"), 502
     answer, suggestions = split_reply(answer)
     return jsonify(answer=answer, suggestions=suggestions, source=source)
 
