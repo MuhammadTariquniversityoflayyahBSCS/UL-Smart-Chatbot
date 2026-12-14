@@ -158,6 +158,20 @@ def digest(files):
             pass
     return "\n".join(notes)
 
+@app.post("/api/title")
+def title():
+    b = request.get_json(silent=True) or {}
+    q, a = (b.get("q") or "")[:300], (b.get("a") or "")[:600]
+    t = ""
+    if q:
+        try:
+            t = call_gemini("Write a short chat title (2 to 5 words) for this conversation, in the same language and script as the question (English, Urdu or Roman Urdu). Output only the title: no quotes, no full stop.",
+                            f"Question: {q}\nAnswer: {a}", (LITE, MODEL), None, 300)
+            t = re.sub(r"[\"'*#]", "", t.strip().split("\n")[0]).strip(" .")[:45]
+        except Exception:
+            t = ""
+    return jsonify(title=t)
+
 @app.post("/api/chat")
 def chat():
     body = request.get_json(silent=True) or {}
@@ -178,7 +192,7 @@ def chat():
                 answer = fa.result()
                 notes = fd.result() if fd else ""
         except Exception as e:
-            return jsonify(error=f"AI se jawab nahi aaya: {e}"), 502
+            return jsonify(error=f"Server Error: {e}"), 502
         answer, suggestions = split_reply(answer)
         return jsonify(answer=answer, suggestions=suggestions, source="file", doc=notes or None)
     context, source = "", "general"
@@ -200,7 +214,7 @@ def chat():
     try:
         answer = call_gemini(SYSTEM, f"CONTEXT:\n{context or ('(no UL data needed for this message)' if source == 'general' else 'No context found.')}\n\nQUESTION: {q}")
     except Exception as e:
-        return jsonify(error=f"Sever Error: {e}"), 502
+        return jsonify(error=f"Server Error: {e}"), 502
     answer, suggestions = split_reply(answer)
     return jsonify(answer=answer, suggestions=suggestions, source=source)
 
